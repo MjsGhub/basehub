@@ -1,0 +1,1369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kubernetes Architecture & Real-Time Flow Explorer</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    @keyframes flowDash {
+      to {
+        stroke-dashoffset: -24;
+      }
+    }
+    @keyframes pulseRing {
+      0%, 100% {
+        opacity: 0.9;
+      }
+      50% {
+        opacity: 0.35;
+      }
+    }
+    .flow-animate {
+      stroke-dasharray: 8 4;
+      animation: flowDash 0.75s linear infinite;
+    }
+    .pulse-active {
+      animation: pulseRing 1.5s ease-in-out infinite;
+    }
+    .node-group {
+      cursor: pointer;
+      transition: opacity 0.22s ease, transform 0.18s ease;
+    }
+    .node-group:hover .node-box {
+      stroke-width: 2.4;
+    }
+    .edge-group {
+      transition: opacity 0.22s ease;
+    }
+    .edge-path {
+      transition: stroke-width 0.2s ease, stroke 0.2s ease;
+    }
+    .svg-card-fill {
+      fill: var(--card, #ffffff);
+    }
+    .svg-fg-fill {
+      fill: var(--foreground, #0f172a);
+    }
+    .svg-muted-fill {
+      fill: var(--muted-foreground, #475569);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background,#f8fafc)] text-[var(--foreground,#0f172a)] antialiased p-4 sm:p-6 m-0">
+  <div class="max-w-[1440px] mx-auto space-y-4">
+
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-3 border-b border-[var(--border,#cbd5e1)]">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
+            Interactive Architecture
+          </span>
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+            Hub-and-Spoke Control Plane
+          </span>
+        </div>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight">
+          Kubernetes Real-Time Flow: How a Pod Gets Deployed
+        </h1>
+        <p class="text-xs sm:text-sm text-[var(--muted-foreground,#475569)] max-w-3xl">
+          The Control Plane decides and reconciles desired state; Worker Nodes run containers inside Pods.
+          <strong>Click any component</strong> for details, or <strong>pick a flow below</strong> to trace it step by step.
+        </p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnStartTour" type="button"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary,#2563eb)] text-[var(--primary-foreground,#ffffff)] hover:opacity-90 transition cursor-pointer shadow-sm">
+          ▶ Trace 9-Step Pod Deploy
+        </button>
+      </div>
+    </header>
+
+    <!-- Flow Selector Pills -->
+    <section aria-label="Flow Selector" class="flex flex-wrap items-center gap-2">
+      <button data-flow="all" type="button"
+        class="flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-slate-500"></span>
+        Everything
+      </button>
+      <button data-flow="deploy" type="button"
+        class="flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-blue-500"></span>
+        1. Pod Deployment (9 Steps)
+      </button>
+      <button data-flow="selfheal" type="button"
+        class="flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-violet-500"></span>
+        2. Self-Healing &amp; Crash Recovery
+      </button>
+      <button data-flow="traffic" type="button"
+        class="flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+        3. Service &amp; Incoming Traffic
+      </button>
+      <button data-flow="hub" type="button"
+        class="flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+        4. API Server Hub &amp; Watch Loop
+      </button>
+    </section>
+
+    <!-- Step-by-Step Walkthrough Banner (shown when a specific flow is selected) -->
+    <section id="stepBanner" class="hidden bg-[var(--card,#ffffff)] border border-[var(--border,#cbd5e1)] rounded-xl p-3.5 sm:p-4 shadow-sm space-y-3">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="stepBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400">
+              Step 1 / 9
+            </span>
+            <h2 id="stepTitle" class="text-sm sm:text-base font-bold"></h2>
+          </div>
+          <p id="stepDesc" class="text-xs sm:text-sm text-[var(--muted-foreground,#475569)] leading-relaxed"></p>
+          <div id="stepTechWrap" class="pt-0.5">
+            <code id="stepTech" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] text-[var(--foreground,#0f172a)]"></code>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button id="btnPrevStep" type="button"
+            class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border,#cbd5e1)] bg-[var(--background,#f8fafc)] hover:bg-[var(--card,#ffffff)] transition cursor-pointer">
+            ← Prev
+          </button>
+          <button id="btnPlayPause" type="button"
+            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary,#2563eb)] text-[var(--primary-foreground,#ffffff)] hover:opacity-90 transition cursor-pointer">
+            ▶ Auto-Play
+          </button>
+          <button id="btnNextStep" type="button"
+            class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border,#cbd5e1)] bg-[var(--background,#f8fafc)] hover:bg-[var(--card,#ffffff)] transition cursor-pointer">
+            Next →
+          </button>
+          <button id="btnShowFullFlow" type="button"
+            class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border,#cbd5e1)] bg-[var(--background,#f8fafc)] hover:bg-[var(--card,#ffffff)] transition cursor-pointer">
+            Show Full Flow
+          </button>
+        </div>
+      </div>
+      <!-- Step Dots -->
+      <div id="stepPills" class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--card-border,#e2e8f0)]"></div>
+    </section>
+
+    <!-- Main Workspace: Architecture SVG + Inspector Panel -->
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+
+      <!-- Diagram Card -->
+      <div class="xl:col-span-9 bg-[var(--card,#ffffff)] border border-[var(--border,#cbd5e1)] rounded-xl p-2 sm:p-3 overflow-x-auto shadow-sm">
+        <svg id="k8sDiagram" viewBox="0 0 1280 715" class="w-full min-w-[680px] lg:min-w-0 h-auto select-none block" role="img" aria-label="Kubernetes Architecture and Pod Deployment Flow Diagram">
+          <defs>
+            <!-- Arrowheads per semantic color -->
+            <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb" />
+            </marker>
+            <marker id="arrow-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7c3aed" />
+            </marker>
+            <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706" />
+            </marker>
+            <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669" />
+            </marker>
+            <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
+            </marker>
+            <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0284c7" />
+            </marker>
+          </defs>
+
+          <!-- Zone 1: CONTROL PLANE (Master Node) -->
+          <g id="zone-control-plane">
+            <rect x="24" y="152" width="548" height="546" rx="14"
+              fill="rgba(37, 99, 235, 0.05)" stroke="#2563eb" stroke-width="2" />
+            <text x="42" y="179" font-size="13" font-weight="700" fill="#2563eb">
+              CONTROL PLANE (MASTER NODE) — The Brain of the Cluster
+            </text>
+            <rect x="34" y="190" width="528" height="498" rx="10"
+              fill="none" stroke="rgba(37, 99, 235, 0.25)" stroke-width="1.2" stroke-dasharray="5 4" />
+          </g>
+
+          <!-- Zone 2: WORKER NODE -->
+          <g id="zone-worker-node">
+            <rect x="714" y="152" width="542" height="546" rx="14"
+              fill="rgba(217, 119, 6, 0.05)" stroke="#d97706" stroke-width="2" />
+            <text x="732" y="179" font-size="13" font-weight="700" fill="#d97706">
+              WORKER NODE — Where Applications Actually Run
+            </text>
+            <rect x="724" y="190" width="522" height="498" rx="10"
+              fill="none" stroke="rgba(217, 119, 6, 0.25)" stroke-width="1.2" stroke-dasharray="5 4" />
+          </g>
+
+          <!-- Bridge Divider Hint -->
+          <text x="643" y="178" text-anchor="middle" font-size="12" font-weight="600" class="svg-muted-fill">
+            TLS / Watch
+          </text>
+
+          <!-- ==================== EDGES / FLOW ARROWS ==================== -->
+          <g id="edges-layer">
+
+            <!-- [1] Developer -> API Server -->
+            <g class="edge-group" data-edge="e-kubectl" data-color="#7c3aed">
+              <path class="edge-path" d="M 142 106 L 142 132 L 204 132 L 204 206"
+                fill="none" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrow-violet)" />
+              <rect class="svg-card-fill" x="128" y="120" width="166" height="22" rx="5" stroke="#7c3aed" stroke-width="1" />
+              <text x="211" y="135" text-anchor="middle" font-size="12" font-weight="600" fill="#7c3aed">
+                [1] kubectl apply (YAML)
+              </text>
+            </g>
+
+            <!-- [2] API Server <-> etcd -->
+            <g class="edge-group" data-edge="e-etcd" data-color="#2563eb">
+              <path class="edge-path" d="M 210 312 L 210 352 L 146 352 L 146 396"
+                fill="none" stroke="#2563eb" stroke-width="2" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)" />
+              <rect class="svg-card-fill" x="69" y="341" width="154" height="22" rx="5" stroke="#2563eb" stroke-width="1" />
+              <text x="146" y="356" text-anchor="middle" font-size="12" font-weight="600" fill="#2563eb">
+                [2] Write / Read State
+              </text>
+            </g>
+
+            <!-- [3] API Server <-> Controller Manager -->
+            <g class="edge-group" data-edge="e-ctrl" data-color="#0284c7">
+              <path class="edge-path" d="M 374 312 L 374 352 L 438 352 L 438 396"
+                fill="none" stroke="#0284c7" stroke-width="2" marker-start="url(#arrow-cyan)" marker-end="url(#arrow-cyan)" />
+              <rect class="svg-card-fill" x="361" y="341" width="154" height="22" rx="5" stroke="#0284c7" stroke-width="1" />
+              <text x="438" y="356" text-anchor="middle" font-size="12" font-weight="600" fill="#0284c7">
+                [3] Watch &amp; Reconcile
+              </text>
+            </g>
+
+            <!-- [4] API Server <-> Scheduler -->
+            <g class="edge-group" data-edge="e-sched" data-color="#7c3aed">
+              <path class="edge-path" d="M 276 312 L 276 536 L 146 536 L 146 568"
+                fill="none" stroke="#7c3aed" stroke-width="2" marker-start="url(#arrow-violet)" marker-end="url(#arrow-violet)" />
+              <rect class="svg-card-fill" x="72" y="525" width="148" height="22" rx="5" stroke="#7c3aed" stroke-width="1" />
+              <text x="146" y="540" text-anchor="middle" font-size="12" font-weight="600" fill="#7c3aed">
+                [4] Assign Best Node
+              </text>
+            </g>
+
+            <!-- API Server <-> Cloud Controller Manager -->
+            <g class="edge-group" data-edge="e-ccm" data-color="#0284c7">
+              <path class="edge-path" d="M 306 312 L 306 536 L 438 536 L 438 568"
+                fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="5 3" marker-start="url(#arrow-cyan)" marker-end="url(#arrow-cyan)" />
+              <rect class="svg-card-fill" x="370" y="525" width="136" height="22" rx="5" stroke="#0284c7" stroke-width="1" />
+              <text x="438" y="540" text-anchor="middle" font-size="12" font-weight="600" fill="#0284c7">
+                Cloud LB / Nodes
+              </text>
+            </g>
+
+            <!-- Cloud Controller Manager -> Cloud Provider APIs -->
+            <g class="edge-group" data-edge="e-cloud" data-color="#d97706">
+              <path class="edge-path" d="M 544 623 L 558 623 L 558 106"
+                fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-amber)" />
+              <rect class="svg-card-fill" x="509" y="120" width="98" height="22" rx="5" stroke="#d97706" stroke-width="1" />
+              <text x="558" y="135" text-anchor="middle" font-size="12" font-weight="600" fill="#d97706">
+                Cloud APIs
+              </text>
+            </g>
+
+            <!-- [5] API Server -> Kubelet (Watch / Pod Spec) -->
+            <g class="edge-group" data-edge="e-kubelet-watch" data-color="#2563eb">
+              <path class="edge-path" d="M 431 236 L 732 236"
+                fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)" />
+              <rect class="svg-card-fill" x="576" y="225" width="134" height="22" rx="5" stroke="#2563eb" stroke-width="1" />
+              <text x="643" y="240" text-anchor="middle" font-size="12" font-weight="600" fill="#2563eb">
+                [5] Notify Pod Spec
+              </text>
+            </g>
+
+            <!-- [9] Kubelet -> API Server (Status Update) -->
+            <g class="edge-group" data-edge="e-kubelet-status" data-color="#e11d48">
+              <path class="edge-path" d="M 732 286 L 431 286"
+                fill="none" stroke="#e11d48" stroke-width="2" marker-end="url(#arrow-rose)" />
+              <rect class="svg-card-fill" x="576" y="275" width="134" height="22" rx="5" stroke="#e11d48" stroke-width="1" />
+              <text x="643" y="290" text-anchor="middle" font-size="12" font-weight="600" fill="#e11d48">
+                [9] Status: Running
+              </text>
+            </g>
+
+            <!-- API Server -> Kube-Proxy (Service/Endpoint Watch) -->
+            <g class="edge-group" data-edge="e-proxy-watch" data-color="#0284c7">
+              <path class="edge-path" d="M 431 308 L 643 308 L 643 434 L 732 434"
+                fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-cyan)" />
+              <rect class="svg-card-fill" x="576" y="423" width="134" height="22" rx="5" stroke="#0284c7" stroke-width="1" />
+              <text x="643" y="438" text-anchor="middle" font-size="12" font-weight="600" fill="#0284c7">
+                Watch Endpoints
+              </text>
+            </g>
+
+            <!-- [6] Kubelet -> Container Runtime -->
+            <g class="edge-group" data-edge="e-cri" data-color="#d97706">
+              <path class="edge-path" d="M 944 256 L 1026 256"
+                fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)" />
+              <rect class="svg-card-fill" x="948" y="245" width="54" height="22" rx="5" stroke="#d97706" stroke-width="1" />
+              <text x="975" y="260" text-anchor="middle" font-size="12" font-weight="600" fill="#d97706">
+                [6] CRI
+              </text>
+            </g>
+
+            <!-- Container Registry -> Container Runtime -->
+            <g class="edge-group" data-edge="e-registry" data-color="#d97706">
+              <path class="edge-path" d="M 1132 106 L 1132 206"
+                fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)" />
+              <rect class="svg-card-fill" x="1078" y="120" width="108" height="22" rx="5" stroke="#d97706" stroke-width="1" />
+              <text x="1132" y="135" text-anchor="middle" font-size="12" font-weight="600" fill="#d97706">
+                Pull Image
+              </text>
+            </g>
+
+            <!-- [7] Container Runtime -> Pod -->
+            <g class="edge-group" data-edge="e-pod-start" data-color="#059669">
+              <path class="edge-path" d="M 1132 318 L 1132 396"
+                fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)" />
+              <rect class="svg-card-fill" x="1066" y="346" width="132" height="22" rx="5" stroke="#059669" stroke-width="1" />
+              <text x="1132" y="361" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">
+                [7] Start Container
+              </text>
+            </g>
+
+            <!-- Kubelet <-> Pod (Health Probes) -->
+            <g class="edge-group" data-edge="e-probes" data-color="#e11d48">
+              <path class="edge-path" d="M 888 318 L 888 358 L 985 358 L 985 418 L 1026 418"
+                fill="none" stroke="#e11d48" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-rose)" />
+              <rect class="svg-card-fill" x="834" y="347" width="108" height="22" rx="5" stroke="#e11d48" stroke-width="1" />
+              <text x="888" y="362" text-anchor="middle" font-size="12" font-weight="600" fill="#e11d48">
+                Health Probes
+              </text>
+            </g>
+
+            <!-- End Users -> Kube-Proxy -->
+            <g class="edge-group" data-edge="e-user-traffic" data-color="#059669">
+              <path class="edge-path" d="M 838 106 L 838 134 L 1012 134 L 1012 444 L 944 444"
+                fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)" />
+              <rect class="svg-card-fill" x="767" y="120" width="142" height="22" rx="5" stroke="#059669" stroke-width="1" />
+              <text x="838" y="135" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">
+                Incoming Traffic
+              </text>
+            </g>
+
+            <!-- [8] Kube-Proxy -> Pod -->
+            <g class="edge-group" data-edge="e-proxy-pod" data-color="#059669">
+              <path class="edge-path" d="M 944 482 L 1026 482"
+                fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)" />
+              <rect class="svg-card-fill" x="948" y="471" width="74" height="22" rx="5" stroke="#059669" stroke-width="1" />
+              <text x="985" y="486" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">
+                [8] Route
+              </text>
+            </g>
+
+            <!-- Pod <-> CNI & CoreDNS -->
+            <g class="edge-group" data-edge="e-cni" data-color="#059669">
+              <path class="edge-path" d="M 1132 522 L 1132 572"
+                fill="none" stroke="#059669" stroke-width="1.8" stroke-dasharray="4 3" marker-start="url(#arrow-emerald)" marker-end="url(#arrow-emerald)" />
+              <rect class="svg-card-fill" x="1081" y="536" width="102" height="22" rx="5" stroke="#059669" stroke-width="1" />
+              <text x="1132" y="551" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">
+                Pod IP / DNS
+              </text>
+            </g>
+          </g>
+
+          <!-- ==================== COMPONENT NODES ==================== -->
+          <g id="nodes-layer">
+
+            <!-- External: Developer -->
+            <g class="node-group" data-node="developer">
+              <rect class="node-box svg-card-fill" x="24" y="18" width="236" height="88" rx="10"
+                stroke="#7c3aed" stroke-width="2" />
+              <text x="40" y="44" font-size="13" font-weight="700" class="svg-fg-fill">1. The Developer (CLI)</text>
+              <text x="40" y="65" font-size="12" font-family="ui-monospace, monospace" fill="#7c3aed">kubectl apply -f app.yaml</text>
+              <text x="40" y="86" font-size="12" class="svg-muted-fill">Deployment · Desired Replicas: 1</text>
+            </g>
+
+            <!-- External: Cloud Provider APIs -->
+            <g class="node-group" data-node="cloud-api">
+              <rect class="node-box svg-card-fill" x="348" y="18" width="224" height="88" rx="10"
+                stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" />
+              <text x="364" y="44" font-size="13" font-weight="700" class="svg-fg-fill">Cloud Provider APIs</text>
+              <text x="364" y="65" font-size="12" fill="#d97706">AWS / GCP / Azure</text>
+              <text x="364" y="86" font-size="12" class="svg-muted-fill">LoadBalancers · Storage · Nodes</text>
+            </g>
+
+            <!-- External: End Users -->
+            <g class="node-group" data-node="external-user">
+              <rect class="node-box svg-card-fill" x="732" y="18" width="212" height="88" rx="10"
+                stroke="#059669" stroke-width="2" />
+              <text x="748" y="44" font-size="13" font-weight="700" class="svg-fg-fill">End Users / Clients</text>
+              <text x="748" y="65" font-size="12" fill="#059669">HTTP / HTTPS Requests</text>
+              <text x="748" y="86" font-size="12" class="svg-muted-fill">Service VIP / LoadBalancer</text>
+            </g>
+
+            <!-- External: Container Registry -->
+            <g class="node-group" data-node="registry">
+              <rect class="node-box svg-card-fill" x="1026" y="18" width="212" height="88" rx="10"
+                stroke="#d97706" stroke-width="2" />
+              <text x="1042" y="44" font-size="13" font-weight="700" class="svg-fg-fill">Container Registry</text>
+              <text x="1042" y="65" font-size="12" fill="#d97706">Docker Hub / ECR / GCR</text>
+              <text x="1042" y="86" font-size="12" class="svg-muted-fill">Pulls app images (443)</text>
+            </g>
+
+            <!-- Control Plane: API Server -->
+            <g class="node-group" data-node="apiserver">
+              <rect class="node-box svg-card-fill" x="145" y="206" width="286" height="106" rx="12"
+                stroke="#2563eb" stroke-width="2.4" />
+              <text x="163" y="233" font-size="14" font-weight="700" class="svg-fg-fill">API Server (kube-apiserver)</text>
+              <text x="163" y="253" font-size="12" font-weight="600" fill="#2563eb">The Front Gate · HTTPS 6443</text>
+              <text x="163" y="275" font-size="12" class="svg-muted-fill">Single gateway for kubectl, REST,</text>
+              <text x="163" y="294" font-size="12" class="svg-muted-fill">auth &amp; internal Watch streams.</text>
+            </g>
+
+            <!-- Control Plane: etcd -->
+            <g class="node-group" data-node="etcd">
+              <rect class="node-box svg-card-fill" x="40" y="396" width="212" height="110" rx="10"
+                stroke="#2563eb" stroke-width="2" />
+              <text x="56" y="423" font-size="13" font-weight="700" class="svg-fg-fill">etcd (Cluster Database)</text>
+              <text x="56" y="443" font-size="12" font-weight="600" fill="#2563eb">Cluster Memory · Port 2379</text>
+              <text x="56" y="465" font-size="12" class="svg-muted-fill">Stores desired &amp; actual state.</text>
+              <text x="56" y="484" font-size="12" class="svg-muted-fill">ONLY talks to API Server.</text>
+            </g>
+
+            <!-- Control Plane: Controller Manager -->
+            <g class="node-group" data-node="controller-manager">
+              <rect class="node-box svg-card-fill" x="332" y="396" width="212" height="110" rx="10"
+                stroke="#0284c7" stroke-width="2" />
+              <text x="348" y="423" font-size="13" font-weight="700" class="svg-fg-fill">Controller Manager</text>
+              <text x="348" y="443" font-size="12" font-weight="600" fill="#0284c7">The Reconciler</text>
+              <text x="348" y="465" font-size="12" class="svg-muted-fill">Manages ReplicaSets &amp; Nodes;</text>
+              <text x="348" y="484" font-size="12" class="svg-muted-fill">ensures desired == actual.</text>
+            </g>
+
+            <!-- Control Plane: Scheduler -->
+            <g class="node-group" data-node="scheduler">
+              <rect class="node-box svg-card-fill" x="40" y="568" width="212" height="110" rx="10"
+                stroke="#7c3aed" stroke-width="2" />
+              <text x="56" y="595" font-size="13" font-weight="700" class="svg-fg-fill">Scheduler (kube-scheduler)</text>
+              <text x="56" y="615" font-size="12" font-weight="600" fill="#7c3aed">The Matchmaker</text>
+              <text x="56" y="637" font-size="12" class="svg-muted-fill">Watches unscheduled Pods;</text>
+              <text x="56" y="656" font-size="12" class="svg-muted-fill">checks CPU/RAM &amp; binds node.</text>
+            </g>
+
+            <!-- Control Plane: Cloud Controller Manager -->
+            <g class="node-group" data-node="ccm">
+              <rect class="node-box svg-card-fill" x="332" y="568" width="212" height="110" rx="10"
+                stroke="#0284c7" stroke-width="1.8" stroke-dasharray="5 3" />
+              <text x="348" y="595" font-size="13" font-weight="700" class="svg-fg-fill">Cloud Controller Mgr</text>
+              <text x="348" y="615" font-size="12" font-weight="600" fill="#0284c7">Cloud Liaison (CCM)</text>
+              <text x="348" y="637" font-size="12" class="svg-muted-fill">Connects cluster to AWS,</text>
+              <text x="348" y="656" font-size="12" class="svg-muted-fill">GCP, Azure LoadBalancers.</text>
+            </g>
+
+            <!-- Worker Node: Kubelet -->
+            <g class="node-group" data-node="kubelet">
+              <rect class="node-box svg-card-fill" x="732" y="206" width="212" height="112" rx="10"
+                stroke="#2563eb" stroke-width="2" />
+              <text x="748" y="233" font-size="14" font-weight="700" class="svg-fg-fill">Kubelet</text>
+              <text x="748" y="253" font-size="12" font-weight="600" fill="#2563eb">The Node Captain</text>
+              <text x="748" y="275" font-size="12" class="svg-muted-fill">Watches API Server for Pods;</text>
+              <text x="748" y="294" font-size="12" class="svg-muted-fill">starts containers &amp; probes.</text>
+            </g>
+
+            <!-- Worker Node: Container Runtime -->
+            <g class="node-group" data-node="runtime">
+              <rect class="node-box svg-card-fill" x="1026" y="206" width="212" height="112" rx="10"
+                stroke="#d97706" stroke-width="2" />
+              <text x="1042" y="233" font-size="13" font-weight="700" class="svg-fg-fill">Container Runtime</text>
+              <text x="1042" y="253" font-size="12" font-weight="600" fill="#d97706">containerd / CRI-O</text>
+              <text x="1042" y="275" font-size="12" class="svg-muted-fill">Fetches image from registry</text>
+              <text x="1042" y="294" font-size="12" class="svg-muted-fill">&amp; launches container via CRI.</text>
+            </g>
+
+            <!-- Worker Node: Kube-Proxy -->
+            <g class="node-group" data-node="kube-proxy">
+              <rect class="node-box svg-card-fill" x="732" y="396" width="212" height="112" rx="10"
+                stroke="#059669" stroke-width="2" />
+              <text x="748" y="423" font-size="14" font-weight="700" class="svg-fg-fill">Kube-Proxy</text>
+              <text x="748" y="443" font-size="12" font-weight="600" fill="#059669">The Traffic Cop</text>
+              <text x="748" y="465" font-size="12" class="svg-muted-fill">Programs iptables / IPVS;</text>
+              <text x="748" y="484" font-size="12" class="svg-muted-fill">routes Service traffic to Pods.</text>
+            </g>
+
+            <!-- Worker Node: Pod -->
+            <g class="node-group" data-node="pod">
+              <rect class="node-box svg-card-fill" x="1026" y="396" width="212" height="126" rx="12"
+                stroke="#059669" stroke-width="2.4" />
+              <text x="1042" y="423" font-size="14" font-weight="700" class="svg-fg-fill">Pod (Running App)</text>
+              <text x="1042" y="443" font-size="12" font-weight="600" fill="#059669">Smallest Deployable Unit</text>
+              <text x="1042" y="465" font-size="12" class="svg-muted-fill">Wrapper with unique Pod IP,</text>
+              <text x="1042" y="484" font-size="12" class="svg-muted-fill">shared volumes &amp; container.</text>
+              <rect x="1042" y="494" width="180" height="20" rx="5" fill="rgba(5, 150, 105, 0.12)" />
+              <text x="1132" y="508" text-anchor="middle" font-size="12" font-weight="600" fill="#059669">Status: Running / Ready</text>
+            </g>
+
+            <!-- Worker Node: CNI & CoreDNS -->
+            <g class="node-group" data-node="coredns">
+              <rect class="node-box svg-card-fill" x="732" y="572" width="506" height="106" rx="10"
+                stroke="#059669" stroke-width="1.8" stroke-dasharray="5 3" />
+              <text x="750" y="600" font-size="13" font-weight="700" class="svg-fg-fill">Cluster Networking: CNI Plugin &amp; CoreDNS</text>
+              <text x="750" y="621" font-size="12" font-weight="600" fill="#059669">Pod IPs &amp; Service Discovery</text>
+              <text x="750" y="643" font-size="12" class="svg-muted-fill">CNI assigns each Pod a routable cluster IP; CoreDNS resolves Service DNS names</text>
+              <text x="750" y="661" font-size="12" class="svg-muted-fill">(e.g., my-app.default.svc.cluster.local → Service ClusterIP).</text>
+            </g>
+          </g>
+
+          <!-- Dynamic Step Number Badges Layer -->
+          <g id="step-badges-layer"></g>
+        </svg>
+      </div>
+
+      <!-- Component Inspector Panel -->
+      <aside id="inspectorPanel" class="xl:col-span-3 bg-[var(--card,#ffffff)] border border-[var(--border,#cbd5e1)] rounded-xl p-4 space-y-4 shadow-sm">
+        <div id="inspectorEmpty" class="space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-[var(--muted-foreground,#475569)]">Component Inspector</h2>
+            <span class="text-xs px-2 py-0.5 rounded bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] text-[var(--muted-foreground,#475569)]">Click any box</span>
+          </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground,#475569)] leading-relaxed">
+            Click any component on the diagram to inspect its exact role, beginner analogy, network ports, and how it fits into the Pod lifecycle.
+          </p>
+          <div class="p-3 rounded-lg bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] space-y-2">
+            <div class="text-xs font-bold">Brain vs. Muscle Mental Model</div>
+            <ul class="text-xs text-[var(--muted-foreground,#475569)] space-y-1.5 leading-relaxed">
+              <li><strong class="text-blue-600 dark:text-blue-400">Control Plane (Brain):</strong> Authenticates requests, stores desired state in etcd, reconciles ReplicaSets, and picks Worker Nodes.</li>
+              <li><strong class="text-amber-600 dark:text-amber-400">Worker Node (Muscle):</strong> Pulls container images, runs containers inside Pods, checks health, and routes network traffic.</li>
+              <li><strong class="text-[var(--foreground,#0f172a)]">Golden Rule:</strong> Nothing talks directly to <code class="font-mono">etcd</code> except the API Server!</li>
+            </ul>
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-xs font-semibold text-[var(--muted-foreground,#475569)]">Quick Jump to Key Components:</div>
+            <div class="flex flex-wrap gap-1.5" id="quickComponentChips"></div>
+          </div>
+        </div>
+
+        <div id="inspectorDetail" class="hidden space-y-3.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="inspZone" class="text-xs font-semibold px-2 py-0.5 rounded-full"></span>
+                <span id="inspAnalogy" class="text-xs font-medium text-[var(--muted-foreground,#475569)]"></span>
+              </div>
+              <h2 id="inspTitle" class="text-base sm:text-lg font-bold mt-1"></h2>
+            </div>
+            <button id="btnClearInspector" type="button"
+              class="text-xs px-2 py-1 rounded border border-[var(--border,#cbd5e1)] text-[var(--muted-foreground,#475569)] hover:text-[var(--foreground,#0f172a)] cursor-pointer">
+              Reset
+            </button>
+          </div>
+
+          <p id="inspSummary" class="text-xs sm:text-sm leading-relaxed text-[var(--foreground,#0f172a)]"></p>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2.5">
+            <div class="p-2.5 rounded-lg bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] space-y-1">
+              <div class="text-xs font-semibold text-[var(--muted-foreground,#475569)]">Talks To &amp; Protocol</div>
+              <div id="inspProtocol" class="text-xs font-medium leading-relaxed"></div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] space-y-1">
+              <div class="text-xs font-semibold text-[var(--muted-foreground,#475569)]">Real-World Analogy</div>
+              <div id="inspMetaphor" class="text-xs text-[var(--muted-foreground,#475569)] leading-relaxed"></div>
+            </div>
+          </div>
+
+          <div id="inspSnippetWrap" class="space-y-1">
+            <div class="text-xs font-semibold text-[var(--muted-foreground,#475569)]">Example Spec / Command</div>
+            <pre id="inspSnippet" class="text-xs font-mono p-2.5 rounded-lg bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] overflow-x-auto leading-relaxed"></pre>
+          </div>
+
+          <div id="inspStepsWrap" class="space-y-1.5">
+            <div class="text-xs font-semibold text-[var(--muted-foreground,#475569)]">Role in 9-Step Pod Deployment:</div>
+            <div id="inspSteps" class="flex flex-wrap gap-1.5"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Bottom Legend + Quick Takeaways -->
+    <footer class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Flow Legend -->
+      <div class="lg:col-span-5 bg-[var(--card,#ffffff)] border border-[var(--border,#cbd5e1)] rounded-xl p-3.5 space-y-2.5 shadow-sm">
+        <div class="text-xs font-bold uppercase tracking-wider text-[var(--muted-foreground,#475569)]">Flow Legend</div>
+        <div class="grid grid-cols-2 gap-y-2 gap-x-3 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#7c3aed] inline-block shrink-0"></span>
+            <span>Client Submit &amp; Scheduling</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#2563eb] inline-block shrink-0"></span>
+            <span>API Server / etcd / Kubelet</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#0284c7] inline-block shrink-0"></span>
+            <span>Watch &amp; Reconciliation Loops</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#d97706] inline-block shrink-0"></span>
+            <span>CRI, Image Pull &amp; Cloud APIs</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#059669] inline-block shrink-0"></span>
+            <span>Pod Startup &amp; Service Traffic</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-0.5 bg-[#e11d48] inline-block shrink-0"></span>
+            <span>Health Probes &amp; Status Reports</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Takeaways -->
+      <div class="lg:col-span-7 bg-[var(--card,#ffffff)] border border-[var(--border,#cbd5e1)] rounded-xl p-3.5 space-y-2.5 shadow-sm">
+        <div class="text-xs font-bold uppercase tracking-wider text-[var(--muted-foreground,#475569)]">Quick Takeaways for Beginners</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-[var(--muted-foreground,#475569)]">
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">API Server = Only Gateway:</strong> Everything talks through it; nothing hits etcd directly.</div>
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">Kubelet = Captain:</strong> Listens to API Server and manages containers locally on the node.</div>
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">Control Plane = Brain:</strong> Decides, schedules, and maintains desired cluster state.</div>
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">Kube-Proxy = Traffic Cop:</strong> Programs iptables/IPVS to route traffic into Pods.</div>
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">Worker Node = Muscle:</strong> Executes the actual application workloads inside Pods.</div>
+          <div>• <strong class="text-[var(--foreground,#0f172a)]">Pod = Wrapper:</strong> Smallest deployable unit housing your container(s) &amp; IP.</div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const COMPONENTS = {
+      "developer": {
+        title: "Developer / kubectl Client",
+        zone: "External Client",
+        zoneColor: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+        analogy: "The Architect",
+        summary: "Submits declarative YAML manifests (like a Deployment requesting 1 or more Pods) via kubectl or CI/CD pipelines to the Kubernetes API Server.",
+        protocol: "HTTPS (TCP 6443) to kube-apiserver using kubeconfig TLS certs or OIDC tokens.",
+        metaphor: "Like handing a blueprint to the front-desk receptionist. You describe WHAT you want ('run 3 nginx pods'), not HOW to build it.",
+        snippet: "kubectl apply -f app.yaml\n# Declares kind: Deployment -> replicas: 1",
+        deploySteps: [1]
+      },
+      "apiserver": {
+        title: "API Server (kube-apiserver)",
+        zone: "Control Plane",
+        zoneColor: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+        analogy: "The Front Gate",
+        summary: "The central nervous system and ONLY entry point into Kubernetes. Validates YAML, enforces authentication/RBAC/admission webhooks, reads/writes etcd, and broadcasts Watch events.",
+        protocol: "HTTPS REST + HTTP/2 Watch streams on port 6443. Only component talking to etcd (port 2379).",
+        metaphor: "Airport air traffic control + front desk combined: every plane, gate agent, and luggage cart checks in through this single desk.",
+        snippet: "POST /apis/apps/v1/namespaces/default/deployments\n-> AuthN -> AuthZ (RBAC) -> Mutate/Validate -> etcd",
+        deploySteps: [1, 2, 3, 4, 5, 9]
+      },
+      "etcd": {
+        title: "etcd (Cluster Database)",
+        zone: "Control Plane",
+        zoneColor: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+        analogy: "Cluster Memory / Vault",
+        summary: "Distributed, strongly consistent Raft key-value store that holds the entire cluster's desired state (Deployments, Secrets, Services) and observed actual state (Pod statuses, Node health).",
+        protocol: "gRPC over mTLS on TCP 2379 (client) & 2380 (peer). Accessed strictly by kube-apiserver.",
+        metaphor: "The cluster's official ledger locked in a vault—only the Front Gate (API Server) holds the key.",
+        snippet: "/registry/deployments/default/web-app\n/registry/pods/default/web-app-7d9c6b-x2k9p",
+        deploySteps: [2, 9]
+      },
+      "controller-manager": {
+        title: "Controller Manager (kube-controller-manager)",
+        zone: "Control Plane",
+        zoneColor: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+        analogy: "The Reconciler",
+        summary: "Runs continuous control loops (Deployment, ReplicaSet, Node, EndpointSlice controllers). Compares desired state vs. actual state and creates/deletes objects via API Server until they match.",
+        protocol: "Outbound HTTPS Watch & REST calls to kube-apiserver (TCP 6443).",
+        metaphor: "A smart thermostat: if desired temp is 72°F (replicas: 3) and actual is 68°F (replicas: 2), it turns on the heater (creates 1 new Pod).",
+        snippet: "Deployment -> creates ReplicaSet -> creates Pod\n(Pod starts with spec.nodeName = \"\", status: Pending)",
+        deploySteps: [3]
+      },
+      "scheduler": {
+        title: "Scheduler (kube-scheduler)",
+        zone: "Control Plane",
+        zoneColor: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+        analogy: "The Matchmaker",
+        summary: "Watches API Server for newly created Pods without an assigned node. Filters out nodes that fail constraints (CPU/RAM requests, taints, nodeSelectors), scores remaining nodes, and binds the Pod.",
+        protocol: "Outbound HTTPS Watch & Binding API call to kube-apiserver (TCP 6443).",
+        metaphor: "A hotel concierge checking room size, availability, and VIP preferences before assigning a guest to Room 402.",
+        snippet: "Filtering: CPU/RAM, Taints/Tolerations, Affinity\nScoring -> POST /pods/<name>/binding { nodeName: \"worker-1\" }",
+        deploySteps: [4]
+      },
+      "ccm": {
+        title: "Cloud Controller Manager (CCM)",
+        zone: "Control Plane",
+        zoneColor: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+        analogy: "The Cloud Liaison",
+        summary: "Decouples Kubernetes core from cloud vendor code. Watches for Services of type LoadBalancer or new cloud nodes and calls AWS/GCP/Azure APIs to provision external IPs and routes.",
+        protocol: "Watches kube-apiserver (6443) and calls Cloud Provider HTTPS APIs (443).",
+        metaphor: "An embassy official translating Kubernetes requests ('give me a public LoadBalancer') into AWS/GCP/Azure instructions.",
+        snippet: "Service type: LoadBalancer\n-> CCM calls AWS ELB / GCP GLB / Azure LB API",
+        deploySteps: []
+      },
+      "cloud-api": {
+        title: "Cloud Provider APIs",
+        zone: "External Cloud",
+        zoneColor: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+        analogy: "Infrastructure Vendor",
+        summary: "External AWS, GCP, or Azure APIs that provision cloud LoadBalancers, EBS/Persistent Disk volumes, and VM worker nodes.",
+        protocol: "HTTPS (TCP 443) called by Cloud Controller Manager and CSI storage drivers.",
+        metaphor: "The utility company supplying real cloud network load balancers and virtual disks on demand.",
+        snippet: "ec2.amazonaws.com / compute.googleapis.com (HTTPS 443)",
+        deploySteps: []
+      },
+      "kubelet": {
+        title: "Kubelet",
+        zone: "Worker Node",
+        zoneColor: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+        analogy: "The Node Captain",
+        summary: "Primary agent running on every Worker Node. Watches API Server for Pods assigned to its node, tells the Container Runtime to start containers via CRI, executes liveness/readiness probes, and reports status back.",
+        protocol: "Watch/REST to kube-apiserver (6443); local Unix socket gRPC to Container Runtime (CRI).",
+        metaphor: "The ship captain on each worker node: takes orders from HQ (API Server), commands the engine room (containerd), and reports back.",
+        snippet: "1. Watch Pod bound to this node\n2. CRI RunPodSandbox + CreateContainer + StartContainer\n3. Report status: Running / Ready",
+        deploySteps: [5, 6, 9]
+      },
+      "runtime": {
+        title: "Container Runtime (containerd / CRI-O)",
+        zone: "Worker Node",
+        zoneColor: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+        analogy: "The Engine Room",
+        summary: "Low-level software implementing the Kubernetes Container Runtime Interface (CRI). Pulls container images from registries and creates isolated Linux containers (namespaces & cgroups).",
+        protocol: "CRI gRPC from Kubelet; HTTPS (443) outbound to Container Registry.",
+        metaphor: "The factory crew that fetches the packaged app image from the warehouse and actually boots the isolated process.",
+        snippet: "containerd pulls nginx:1.25 -> sets up cgroups/namespaces\n-> launches pause + app container",
+        deploySteps: [6, 7]
+      },
+      "registry": {
+        title: "Container Registry",
+        zone: "External Registry",
+        zoneColor: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+        analogy: "The Image Warehouse",
+        summary: "Stores versioned OCI/Docker container images (Docker Hub, Amazon ECR, Google Artifact Registry, Harbor). Worker nodes pull images over HTTPS when launching Pods.",
+        protocol: "HTTPS (TCP 443) image pull from Worker Node Container Runtime.",
+        metaphor: "An app store / warehouse where sealed, ready-to-run software packages wait to be downloaded by worker nodes.",
+        snippet: "image: ghcr.io/org/web-api:v1.4.2\nimagePullPolicy: IfNotPresent",
+        deploySteps: [6]
+      },
+      "pod": {
+        title: "Pod (Smallest Deployable Unit)",
+        zone: "Worker Node",
+        zoneColor: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+        analogy: "The Wrapper / Capsule",
+        summary: "The atomic unit of scheduling in Kubernetes. Wraps one or more tightly coupled containers that share a single Pod IP address, network namespace (localhost), and mounted storage volumes.",
+        protocol: "Assigned a cluster-routable IP by the CNI plugin; serves app traffic on containerPort.",
+        metaphor: "A protective capsule or apartment: your app container lives inside it with its own IP address and shared utilities.",
+        snippet: "status:\n  phase: Running\n  podIP: 10.244.1.18\n  conditions: [{ type: Ready, status: \"True\" }]",
+        deploySteps: [7, 8, 9]
+      },
+      "kube-proxy": {
+        title: "Kube-Proxy",
+        zone: "Worker Node",
+        zoneColor: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+        analogy: "The Traffic Cop",
+        summary: "Network daemon running on each Worker Node. Watches API Server for Service and EndpointSlice changes and programs kernel iptables/IPVS rules so traffic to a Service Virtual IP load-balances across healthy Pods.",
+        protocol: "Watches kube-apiserver (6443); programs local Linux netfilter / iptables / IPVS rules.",
+        metaphor: "A traffic cop standing at the Service intersection directing incoming cars smoothly across only the healthy, ready Pods.",
+        snippet: "Service ClusterIP 10.96.42.10:80\n-> iptables/IPVS -> Pod IPs [10.244.1.18:8080, ...]",
+        deploySteps: [8]
+      },
+      "external-user": {
+        title: "End Users / External Clients",
+        zone: "External Traffic",
+        zoneColor: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+        analogy: "The Visitors",
+        summary: "Browsers, mobile apps, or external API callers hitting your Kubernetes Service via a LoadBalancer, Ingress controller, or NodePort.",
+        protocol: "HTTP / HTTPS (80 / 443) into Cloud LoadBalancer or NodePort -> Kube-Proxy -> Pod.",
+        metaphor: "Customers walking through the storefront entrance, seamlessly routed to whichever backend Pod is ready.",
+        snippet: "curl https://app.example.com/api/health\n-> LoadBalancer -> Worker Node -> Kube-Proxy -> Pod",
+        deploySteps: []
+      },
+      "coredns": {
+        title: "CNI Plugin & CoreDNS",
+        zone: "Worker Node / Cluster Network",
+        zoneColor: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+        analogy: "Roads & GPS",
+        summary: "CNI (Calico, Cilium, Flannel) creates the Pod network and assigns each Pod a unique IP. CoreDNS runs inside the cluster to translate Service DNS names into ClusterIPs.",
+        protocol: "DNS (UDP/TCP 53) for name resolution; CNI overlay/BGP/eBPF for Pod-to-Pod packets.",
+        metaphor: "CNI lays down the roads and house numbers (Pod IPs); CoreDNS is the GPS turning 'payments-svc' into an IP address.",
+        snippet: "nslookup web-svc.default.svc.cluster.local\n-> 10.96.42.10 (ClusterIP)",
+        deploySteps: []
+      }
+    };
+
+    const FLOWS = {
+      all: {
+        name: "Everything",
+        color: "#475569",
+        nodes: null,
+        edges: null,
+        steps: []
+      },
+      deploy: {
+        name: "1. Pod Deployment (9 Steps)",
+        color: "#2563eb",
+        steps: [
+          {
+            num: 1,
+            title: "Developer submits YAML manifest",
+            desc: "The developer runs kubectl apply -f app.yaml (declaring a Deployment with replicas: 1). kubectl sends the JSON/YAML request over HTTPS to the API Server.",
+            tech: "kubectl apply -f app.yaml -> HTTPS POST /apis/apps/v1/.../deployments",
+            nodes: ["developer", "apiserver"],
+            edges: ["e-kubectl"],
+            badgeEdge: "e-kubectl"
+          },
+          {
+            num: 2,
+            title: "API Server validates & saves desired state to etcd",
+            desc: "The API Server authenticates the user, checks RBAC permissions, validates the Deployment schema, and persists the desired state in etcd. Remember: ONLY the API Server talks to etcd.",
+            tech: "kube-apiserver -> etcd (gRPC 2379): Desired State saved",
+            nodes: ["apiserver", "etcd"],
+            edges: ["e-etcd"],
+            badgeEdge: "e-etcd"
+          },
+          {
+            num: 3,
+            title: "Controller Manager reconciles & creates Pod object",
+            desc: "Watching the API Server, the Deployment & ReplicaSet controllers detect 0 running Pods vs. 1 desired. They create a ReplicaSet and an unscheduled Pod object (status: Pending, no node yet).",
+            tech: "Controller Manager -> Watch event -> creates Pod (spec.nodeName: \"\")",
+            nodes: ["apiserver", "controller-manager"],
+            edges: ["e-ctrl"],
+            badgeEdge: "e-ctrl"
+          },
+          {
+            num: 4,
+            title: "Scheduler picks the best Worker Node",
+            desc: "The Scheduler spots the unscheduled Pod, filters nodes by CPU/RAM/taints/affinity, scores candidates, and binds the Pod to the winning Worker Node via the API Server.",
+            tech: "kube-scheduler -> binds Pod.spec.nodeName = \"worker-node-1\"",
+            nodes: ["apiserver", "scheduler"],
+            edges: ["e-sched"],
+            badgeEdge: "e-sched"
+          },
+          {
+            num: 5,
+            title: "API Server notifies Kubelet on the assigned Worker Node",
+            desc: "Kubelet continuously watches the API Server for Pods bound to its hostname. It immediately receives the newly assigned Pod specification.",
+            tech: "Kubelet Watch stream <- kube-apiserver: PodSpec delivered",
+            nodes: ["apiserver", "kubelet"],
+            edges: ["e-kubelet-watch"],
+            badgeEdge: "e-kubelet-watch"
+          },
+          {
+            num: 6,
+            title: "Kubelet instructs Container Runtime to pull image",
+            desc: "Kubelet calls the Container Runtime (containerd / CRI-O) over CRI. The runtime pulls the requested container image from the Container Registry.",
+            tech: "Kubelet -> CRI -> containerd pulls image from Container Registry",
+            nodes: ["kubelet", "runtime", "registry"],
+            edges: ["e-cri", "e-registry"],
+            badgeEdge: "e-cri"
+          },
+          {
+            num: 7,
+            title: "Container Runtime launches the application inside the Pod",
+            desc: "The Container Runtime creates the Pod sandbox (network namespace + CNI Pod IP + volumes) and boots the application container inside it.",
+            tech: "Pod Sandbox created -> App Container started (phase: Running)",
+            nodes: ["runtime", "pod", "coredns"],
+            edges: ["e-pod-start", "e-cni"],
+            badgeEdge: "e-pod-start"
+          },
+          {
+            num: 8,
+            title: "Kube-Proxy updates network routing rules",
+            desc: "Once the Pod becomes Ready, EndpointSlices update via API Server. Kube-Proxy watches this change and updates iptables/IPVS rules so Service traffic routes to the new Pod IP.",
+            tech: "API Server -> Kube-Proxy -> iptables/IPVS -> Pod IP",
+            nodes: ["apiserver", "kube-proxy", "pod"],
+            edges: ["e-proxy-watch", "e-proxy-pod"],
+            badgeEdge: "e-proxy-pod"
+          },
+          {
+            num: 9,
+            title: "Kubelet reports Pod status back to API Server",
+            desc: "Kubelet runs readiness & liveness probes and continuously sends Pod status (Running / Ready) back to the API Server, which updates etcd. Desired state now equals Actual state!",
+            tech: "Kubelet -> kube-apiserver -> etcd: Pod Status = Running / Ready",
+            nodes: ["pod", "kubelet", "apiserver", "etcd"],
+            edges: ["e-probes", "e-kubelet-status", "e-etcd"],
+            badgeEdge: "e-kubelet-status"
+          }
+        ]
+      },
+      selfheal: {
+        name: "2. Self-Healing & Crash Recovery",
+        color: "#7c3aed",
+        steps: [
+          {
+            num: 1,
+            title: "Pod crashes or fails health probes",
+            desc: "If the container exits or fails Kubelet's liveness/readiness probes, Kubelet detects the failure locally and tries restarting it, or reports NotReady / Failed to the API Server.",
+            tech: "Pod Probe Fail -> Kubelet -> API Server -> etcd updated",
+            nodes: ["pod", "kubelet", "apiserver", "etcd"],
+            edges: ["e-probes", "e-kubelet-status", "e-etcd"],
+            badgeEdge: "e-probes"
+          },
+          {
+            num: 2,
+            title: "Kube-Proxy stops sending traffic to unhealthy Pod",
+            desc: "As soon as the Pod's Ready condition turns False in the API Server, Kube-Proxy removes that Pod IP from iptables/IPVS rules so users never hit a broken instance.",
+            tech: "EndpointSlice removes unhealthy IP -> Kube-Proxy updates iptables",
+            nodes: ["apiserver", "kube-proxy", "pod"],
+            edges: ["e-proxy-watch", "e-proxy-pod"],
+            badgeEdge: "e-proxy-watch"
+          },
+          {
+            num: 3,
+            title: "Controller Manager detects drift & creates replacement",
+            desc: "The ReplicaSet controller sees Actual Ready Pods (0) != Desired (1) and immediately asks the API Server to create a fresh replacement Pod.",
+            tech: "Controller Manager: Reconcile Loop -> creates replacement Pod",
+            nodes: ["apiserver", "controller-manager", "etcd"],
+            edges: ["e-ctrl", "e-etcd"],
+            badgeEdge: "e-ctrl"
+          },
+          {
+            num: 4,
+            title: "Scheduler & Kubelet spin up the healthy replacement",
+            desc: "Scheduler binds the replacement Pod to a healthy Worker Node, Kubelet + containerd start the new Pod, and Kube-Proxy routes traffic to it automatically.",
+            tech: "Scheduler -> Kubelet -> Container Runtime -> New Ready Pod",
+            nodes: ["scheduler", "apiserver", "kubelet", "runtime", "pod"],
+            edges: ["e-sched", "e-kubelet-watch", "e-cri", "e-pod-start"],
+            badgeEdge: "e-pod-start"
+          }
+        ]
+      },
+      traffic: {
+        name: "3. Service & Incoming Traffic",
+        color: "#059669",
+        steps: [
+          {
+            num: 1,
+            title: "CCM provisions external Cloud LoadBalancer",
+            desc: "When you create a Service of type LoadBalancer, the Cloud Controller Manager watches the API Server and calls AWS/GCP/Azure APIs to spin up an external load balancer pointing to Worker Nodes.",
+            tech: "API Server -> CCM -> Cloud Provider APIs (ELB / Cloud LB)",
+            nodes: ["apiserver", "ccm", "cloud-api"],
+            edges: ["e-ccm", "e-cloud"],
+            badgeEdge: "e-cloud"
+          },
+          {
+            num: 2,
+            title: "Kube-Proxy syncs Service endpoints on every node",
+            desc: "Kube-Proxy watches Service and EndpointSlice objects from the API Server and keeps kernel iptables/IPVS rules updated with all Ready Pod IPs.",
+            tech: "API Server Watch -> Kube-Proxy programs iptables/IPVS",
+            nodes: ["apiserver", "kube-proxy"],
+            edges: ["e-proxy-watch"],
+            badgeEdge: "e-proxy-watch"
+          },
+          {
+            num: 3,
+            title: "User traffic enters & routes to healthy Pod",
+            desc: "End users hit the LoadBalancer / NodePort. Kube-Proxy intercepts the Service destination and forwards packets directly to a healthy Pod IP managed by CNI/CoreDNS.",
+            tech: "End User -> Worker Node -> Kube-Proxy -> Pod IP:ContainerPort",
+            nodes: ["external-user", "kube-proxy", "pod", "coredns"],
+            edges: ["e-user-traffic", "e-proxy-pod", "e-cni"],
+            badgeEdge: "e-proxy-pod"
+          }
+        ]
+      },
+      hub: {
+        name: "4. API Server Hub & Watch Loop",
+        color: "#d97706",
+        steps: [
+          {
+            num: 1,
+            title: "Single Door to Database (API Server ↔ etcd)",
+            desc: "No controller, scheduler, or worker node ever reads or writes etcd directly. Every mutation goes through API Server authentication, RBAC, and validation first.",
+            tech: "Invariant: Only kube-apiserver connects to etcd (TCP 2379)",
+            nodes: ["apiserver", "etcd", "developer"],
+            edges: ["e-kubectl", "e-etcd"],
+            badgeEdge: "e-etcd"
+          },
+          {
+            num: 2,
+            title: "Control Plane components use Watch (Event-Driven)",
+            desc: "Instead of polling constantly or calling each other directly, Controller Manager, Scheduler, and CCM open persistent HTTP/2 Watch streams to the API Server.",
+            tech: "GET /api/v1/pods?watch=true (Controller Mgr, Scheduler, CCM)",
+            nodes: ["apiserver", "controller-manager", "scheduler", "ccm"],
+            edges: ["e-ctrl", "e-sched", "e-ccm"],
+            badgeEdge: "e-ctrl"
+          },
+          {
+            num: 3,
+            title: "Worker Agents also watch API Server (Never Pushed)",
+            desc: "Kubelet and Kube-Proxy initiate outbound connections to the API Server to watch their assigned Pods and Services, reporting status back through the same hub.",
+            tech: "Worker Agents -> Outbound TLS 6443 Watch to kube-apiserver",
+            nodes: ["apiserver", "kubelet", "kube-proxy"],
+            edges: ["e-kubelet-watch", "e-kubelet-status", "e-proxy-watch"],
+            badgeEdge: "e-kubelet-watch"
+          }
+        ]
+      }
+    };
+
+    let activeFlowKey = "all";
+    let activeStepIdx = 0;
+    let showFullFlow = false;
+    let selectedNodeId = null;
+    let playTimer = null;
+
+    const flowPills = document.querySelectorAll(".flow-pill");
+    const stepBanner = document.getElementById("stepBanner");
+    const stepBadge = document.getElementById("stepBadge");
+    const stepTitle = document.getElementById("stepTitle");
+    const stepDesc = document.getElementById("stepDesc");
+    const stepTech = document.getElementById("stepTech");
+    const stepPills = document.getElementById("stepPills");
+    const btnPrevStep = document.getElementById("btnPrevStep");
+    const btnNextStep = document.getElementById("btnNextStep");
+    const btnPlayPause = document.getElementById("btnPlayPause");
+    const btnShowFullFlow = document.getElementById("btnShowFullFlow");
+    const btnStartTour = document.getElementById("btnStartTour");
+    const badgesLayer = document.getElementById("step-badges-layer");
+
+    const inspectorEmpty = document.getElementById("inspectorEmpty");
+    const inspectorDetail = document.getElementById("inspectorDetail");
+    const quickChipsContainer = document.getElementById("quickComponentChips");
+
+    // Populate quick jump chips
+    const quickKeys = ["apiserver", "etcd", "controller-manager", "scheduler", "kubelet", "runtime", "pod", "kube-proxy"];
+    quickKeys.forEach((key) => {
+      const comp = COMPONENTS[key];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] hover:border-blue-500 transition cursor-pointer";
+      btn.textContent = comp.title.split(" (")[0];
+      btn.addEventListener("click", () => selectNode(key));
+      quickChipsContainer.appendChild(btn);
+    });
+
+    function stopAutoPlay() {
+      if (playTimer) {
+        clearInterval(playTimer);
+        playTimer = null;
+      }
+      btnPlayPause.textContent = "▶ Auto-Play";
+    }
+
+    function toggleAutoPlay() {
+      if (playTimer) {
+        stopAutoPlay();
+        return;
+      }
+      if (activeFlowKey === "all") {
+        setFlow("deploy");
+      }
+      showFullFlow = false;
+      render();
+      btnPlayPause.textContent = "⏸ Pause";
+      playTimer = setInterval(() => {
+        const steps = FLOWS[activeFlowKey].steps;
+        if (!steps.length) {
+          stopAutoPlay();
+          return;
+        }
+        activeStepIdx = (activeStepIdx + 1) % steps.length;
+        render();
+      }, 2800);
+    }
+
+    function setFlow(flowKey) {
+      stopAutoPlay();
+      activeFlowKey = flowKey;
+      activeStepIdx = 0;
+      showFullFlow = false;
+      render();
+    }
+
+    function selectNode(nodeId) {
+      selectedNodeId = nodeId;
+      const comp = COMPONENTS[nodeId];
+      if (!comp) return;
+
+      inspectorEmpty.classList.add("hidden");
+      inspectorDetail.classList.remove("hidden");
+
+      const inspZone = document.getElementById("inspZone");
+      inspZone.className = `text-xs font-semibold px-2 py-0.5 rounded-full ${comp.zoneColor}`;
+      inspZone.textContent = comp.zone;
+
+      document.getElementById("inspAnalogy").textContent = `Role: ${comp.analogy}`;
+      document.getElementById("inspTitle").textContent = comp.title;
+      document.getElementById("inspSummary").textContent = comp.summary;
+      document.getElementById("inspProtocol").textContent = comp.protocol;
+      document.getElementById("inspMetaphor").textContent = comp.metaphor;
+      document.getElementById("inspSnippet").textContent = comp.snippet;
+
+      const stepsWrap = document.getElementById("inspStepsWrap");
+      const stepsEl = document.getElementById("inspSteps");
+      stepsEl.innerHTML = "";
+      if (comp.deploySteps && comp.deploySteps.length) {
+        stepsWrap.classList.remove("hidden");
+        comp.deploySteps.forEach((stepNum) => {
+          const stepObj = FLOWS.deploy.steps[stepNum - 1];
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "px-2 py-1 rounded-md text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25 hover:bg-blue-500/20 transition cursor-pointer";
+          b.textContent = `Step ${stepNum}: ${stepObj.title}`;
+          b.addEventListener("click", () => {
+            stopAutoPlay();
+            activeFlowKey = "deploy";
+            activeStepIdx = stepNum - 1;
+            showFullFlow = false;
+            render();
+          });
+          stepsEl.appendChild(b);
+        });
+      } else {
+        stepsWrap.classList.add("hidden");
+      }
+      renderNodeSelectionHighlight();
+    }
+
+    function clearInspector() {
+      selectedNodeId = null;
+      inspectorDetail.classList.add("hidden");
+      inspectorEmpty.classList.remove("hidden");
+      renderNodeSelectionHighlight();
+    }
+
+    function renderNodeSelectionHighlight() {
+      document.querySelectorAll(".node-group").forEach((g) => {
+        const box = g.querySelector(".node-box");
+        if (g.dataset.node === selectedNodeId) {
+          box.setAttribute("filter", "drop-shadow(0 0 8px rgba(37, 99, 235, 0.45))");
+          box.setAttribute("stroke-width", "3.2");
+        } else {
+          box.removeAttribute("filter");
+          box.setAttribute("stroke-width", g.dataset.node === "apiserver" || g.dataset.node === "pod" ? "2.4" : "2");
+        }
+      });
+    }
+
+    function render() {
+      const flow = FLOWS[activeFlowKey];
+
+      // Update Flow Pills
+      flowPills.forEach((pill) => {
+        const isActive = pill.dataset.flow === activeFlowKey;
+        if (isActive) {
+          pill.className = "flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border-2 border-[var(--primary,#2563eb)] bg-[var(--card,#ffffff)] text-[var(--foreground,#0f172a)] shadow-sm transition cursor-pointer flex items-center gap-1.5";
+        } else {
+          pill.className = "flow-pill px-3 py-1.5 rounded-full text-xs font-semibold border border-[var(--border,#cbd5e1)] bg-[var(--card,#ffffff)] text-[var(--muted-foreground,#475569)] hover:text-[var(--foreground,#0f172a)] transition cursor-pointer flex items-center gap-1.5";
+        }
+      });
+
+      const nodeGroups = document.querySelectorAll(".node-group");
+      const edgeGroups = document.querySelectorAll(".edge-group");
+      badgesLayer.innerHTML = "";
+
+      if (activeFlowKey === "all") {
+        stepBanner.classList.add("hidden");
+        nodeGroups.forEach((g) => g.setAttribute("opacity", "1"));
+        edgeGroups.forEach((g) => {
+          g.setAttribute("opacity", "1");
+          g.querySelector(".edge-path").classList.remove("flow-animate");
+          g.querySelector(".edge-path").setAttribute("stroke-width", "2");
+        });
+        renderNodeSelectionHighlight();
+        return;
+      }
+
+      // Show step banner
+      stepBanner.classList.remove("hidden");
+      const steps = flow.steps;
+      const currentStep = steps[activeStepIdx];
+
+      stepBadge.textContent = showFullFlow
+        ? `${flow.name} · All ${steps.length} Steps`
+        : `Step ${currentStep.num} / ${steps.length}`;
+      stepTitle.textContent = showFullFlow ? `${flow.name} — Full Path Overview` : currentStep.title;
+      stepDesc.textContent = showFullFlow
+        ? "Showing every component and connection involved in this end-to-end flow. Click any numbered pill below to focus on a single step."
+        : currentStep.desc;
+      stepTech.textContent = showFullFlow
+        ? steps.map((s) => `[${s.num}] ${s.title}`).join("  →  ")
+        : currentStep.tech;
+
+      btnShowFullFlow.textContent = showFullFlow ? "Focus Current Step" : "Show Full Flow";
+
+      // Render step pills
+      stepPills.innerHTML = "";
+      steps.forEach((s, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isCurrent = !showFullFlow && idx === activeStepIdx;
+        btn.className = isCurrent
+          ? "px-2.5 py-1 rounded-md text-xs font-bold bg-[var(--primary,#2563eb)] text-[var(--primary-foreground,#ffffff)] cursor-pointer"
+          : "px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--background,#f8fafc)] border border-[var(--border,#cbd5e1)] text-[var(--muted-foreground,#475569)] hover:text-[var(--foreground,#0f172a)] cursor-pointer";
+        btn.textContent = `[${s.num}] ${s.title}`;
+        btn.addEventListener("click", () => {
+          stopAutoPlay();
+          showFullFlow = false;
+          activeStepIdx = idx;
+          render();
+        });
+        stepPills.appendChild(btn);
+      });
+
+      // Compute active/visited/dimmed sets
+      const activeNodes = new Set();
+      const activeEdges = new Set();
+      const visitedNodes = new Set();
+      const visitedEdges = new Set();
+
+      if (showFullFlow) {
+        steps.forEach((s) => {
+          s.nodes.forEach((n) => activeNodes.add(n));
+          s.edges.forEach((e) => activeEdges.add(e));
+        });
+      } else {
+        steps.forEach((s, idx) => {
+          if (idx < activeStepIdx) {
+            s.nodes.forEach((n) => visitedNodes.add(n));
+            s.edges.forEach((e) => visitedEdges.add(e));
+          } else if (idx === activeStepIdx) {
+            s.nodes.forEach((n) => activeNodes.add(n));
+            s.edges.forEach((e) => activeEdges.add(e));
+          }
+        });
+      }
+
+      nodeGroups.forEach((g) => {
+        const id = g.dataset.node;
+        if (activeNodes.has(id)) {
+          g.setAttribute("opacity", "1");
+        } else if (visitedNodes.has(id)) {
+          g.setAttribute("opacity", "0.62");
+        } else {
+          g.setAttribute("opacity", "0.22");
+        }
+      });
+
+      edgeGroups.forEach((g) => {
+        const id = g.dataset.edge;
+        const path = g.querySelector(".edge-path");
+        if (activeEdges.has(id)) {
+          g.setAttribute("opacity", "1");
+          path.setAttribute("stroke-width", "3");
+          if (!showFullFlow) {
+            path.classList.add("flow-animate");
+          } else {
+            path.classList.remove("flow-animate");
+          }
+        } else if (visitedEdges.has(id)) {
+          g.setAttribute("opacity", "0.45");
+          path.setAttribute("stroke-width", "2");
+          path.classList.remove("flow-animate");
+        } else {
+          g.setAttribute("opacity", "0.14");
+          path.setAttribute("stroke-width", "1.6");
+          path.classList.remove("flow-animate");
+        }
+      });
+
+      // Draw pulsing numbered badge on active edge
+      if (!showFullFlow && currentStep.badgeEdge) {
+        const edgeEl = document.querySelector(`.edge-group[data-edge="${currentStep.badgeEdge}"] rect`);
+        if (edgeEl) {
+          const rx = parseFloat(edgeEl.getAttribute("x"));
+          const ry = parseFloat(edgeEl.getAttribute("y"));
+          const badgeG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+          badgeG.setAttribute("class", "pulse-active");
+          const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+          circle.setAttribute("cx", rx - 4);
+          circle.setAttribute("cy", ry - 2);
+          circle.setAttribute("r", "12");
+          circle.setAttribute("fill", flow.color);
+          circle.setAttribute("stroke", "#ffffff");
+          circle.setAttribute("stroke-width", "2");
+
+          const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          label.setAttribute("x", rx - 4);
+          label.setAttribute("y", ry + 2.5);
+          label.setAttribute("text-anchor", "middle");
+          label.setAttribute("font-size", "12");
+          label.setAttribute("font-weight", "700");
+          label.setAttribute("fill", "#ffffff");
+          label.textContent = String(currentStep.num);
+
+          badgeG.appendChild(circle);
+          badgeG.appendChild(label);
+          badgesLayer.appendChild(badgeG);
+        }
+      }
+
+      renderNodeSelectionHighlight();
+    }
+
+    // Event bindings
+    flowPills.forEach((pill) => {
+      pill.addEventListener("click", () => setFlow(pill.dataset.flow));
+    });
+
+    document.querySelectorAll(".node-group").forEach((g) => {
+      g.addEventListener("click", () => selectNode(g.dataset.node));
+    });
+
+    btnPrevStep.addEventListener("click", () => {
+      stopAutoPlay();
+      showFullFlow = false;
+      const len = FLOWS[activeFlowKey].steps.length;
+      activeStepIdx = (activeStepIdx - 1 + len) % len;
+      render();
+    });
+
+    btnNextStep.addEventListener("click", () => {
+      stopAutoPlay();
+      showFullFlow = false;
+      const len = FLOWS[activeFlowKey].steps.length;
+      activeStepIdx = (activeStepIdx + 1) % len;
+      render();
+    });
+
+    btnPlayPause.addEventListener("click", toggleAutoPlay);
+
+    btnShowFullFlow.addEventListener("click", () => {
+      stopAutoPlay();
+      showFullFlow = !showFullFlow;
+      render();
+    });
+
+    btnStartTour.addEventListener("click", () => {
+      setFlow("deploy");
+      toggleAutoPlay();
+    });
+
+    document.getElementById("btnClearInspector").addEventListener("click", clearInspector);
+
+    // Sync SVG palette between light and dark themes
+    const LIGHT_PALETTE = {
+      "#2563eb": "#2563eb", "#7c3aed": "#7c3aed", "#0284c7": "#0284c7",
+      "#d97706": "#b45309", "#059669": "#047857", "#e11d48": "#be123c"
+    };
+    const DARK_PALETTE = {
+      "#2563eb": "#60a5fa", "#7c3aed": "#a78bfa", "#0284c7": "#38bdf8",
+      "#d97706": "#fbbf24", "#059669": "#34d399", "#e11d48": "#fb7185"
+    };
+
+    function isLightMode() {
+      if (document.documentElement.classList.contains("light")) return true;
+      if (document.documentElement.classList.contains("dark")) return false;
+      const fg = getComputedStyle(document.body).color;
+      const nums = fg.match(/\d+/g);
+      if (nums && nums.length >= 3) {
+        const lum = (Number(nums[0]) + Number(nums[1]) + Number(nums[2])) / 3;
+        return lum < 128;
+      }
+      return true;
+    }
+
+    function syncSvgTheme() {
+      const palette = isLightMode() ? LIGHT_PALETTE : DARK_PALETTE;
+      const allBase = Object.keys(LIGHT_PALETTE);
+      document.querySelectorAll("#k8sDiagram [stroke], #k8sDiagram [fill]").forEach((el) => {
+        if (!el.dataset.origStroke) el.dataset.origStroke = el.getAttribute("stroke") || "";
+        if (!el.dataset.origFill) el.dataset.origFill = el.getAttribute("fill") || "";
+        const os = el.dataset.origStroke;
+        const of = el.dataset.origFill;
+        if (allBase.includes(os)) el.setAttribute("stroke", palette[os]);
+        if (allBase.includes(of)) el.setAttribute("fill", palette[of]);
+      });
+    }
+
+    window.addEventListener("themechange", syncSvgTheme);
+
+    // Initial render
+    syncSvgTheme();
+    render();
+  </script>
+</body>
+</html>
